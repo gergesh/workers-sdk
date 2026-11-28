@@ -1,4 +1,3 @@
-import "./http/startup-proxy";
 import assert from "node:assert";
 import crypto from "node:crypto";
 import dgram from "node:dgram";
@@ -20,7 +19,7 @@ import {
 } from "@cloudflare/workflows-shared/src/introspection";
 import { $ as colors$, bold, dim, green, yellow } from "kleur/colors";
 import stoppable from "stoppable";
-import { getGlobalDispatcher, Pool } from "undici";
+import { EnvHttpProxyAgent, getGlobalDispatcher, Pool } from "undici";
 import SCRIPT_DEV_REGISTRY_PROXY from "worker:core/dev-registry-proxy";
 import SCRIPT_MINIFLARE_SHARED from "worker:shared/index";
 import SCRIPT_MINIFLARE_ZOD from "worker:shared/zod";
@@ -42,6 +41,7 @@ import {
 	Request,
 	Response,
 } from "./http";
+import { getStartupProxyOptions } from "./http/startup-proxy";
 import {
 	D1_PLUGIN_NAME,
 	DURABLE_OBJECTS_PLUGIN_NAME,
@@ -909,6 +909,7 @@ export class Miniflare {
 	publicUrl?: string;
 	#socketPorts?: SocketPorts;
 	#runtimeDispatcher?: Dispatcher;
+	#startupProxyDispatcher?: EnvHttpProxyAgent;
 	#dispatchConnectTcpSockets = new Set<net.Socket>();
 	#dispatchConnectDatagramSockets = new Set<dgram.Socket>();
 	#proxyClient?: ProxyClient;
@@ -3264,8 +3265,16 @@ export class Miniflare {
 		}
 
 		const cfBlob = forward.cf ? { ...fallbackCf, ...forward.cf } : undefined;
+		const globalDispatcher = getGlobalDispatcher();
+		const startupProxyOptions = getStartupProxyOptions(globalDispatcher);
+		const externalDispatcher = startupProxyOptions
+			? (this.#startupProxyDispatcher ??= new EnvHttpProxyAgent({
+					...startupProxyOptions,
+					allowH2: false,
+				}))
+			: globalDispatcher;
 		const dispatcher = new DispatchFetchDispatcher(
-			getGlobalDispatcher(),
+			externalDispatcher,
 			this.#runtimeDispatcher,
 			actualRuntimeOrigin,
 			userRuntimeOrigin,
@@ -4028,6 +4037,7 @@ export class Miniflare {
 		try {
 			await this.#runtimeDispatcher?.close();
 		} catch {}
+		await this.#startupProxyDispatcher?.destroy();
 		// Also close the dev-registry dispatcher (same issue as above).
 		try {
 			await this.#devRegistryDispatcher?.close();
